@@ -52,7 +52,13 @@
   .empty{color:var(--muted);font-size:.9rem;padding:1.5rem 0}
   .hidden{display:none!important}
   :focus-visible{outline:2px solid var(--amber);outline-offset:3px}
-  @media(max-width:32rem){main{padding-top:2rem}.file{align-items:flex-start;flex-direction:column}.file-actions{width:100%}.file-actions button{flex:1}}
+  .progress{margin-top:1rem}
+
+.progress-track{height:8px;background:var(--bg);border:1px solid var(--rule);border-radius:99px;overflow:hidden}
+
+.progress-bar{height:100%;width:0;background:var(--amber);transition:width .2s}
+
+@media(max-width:32rem){main{padding-top:2rem}.file{align-items:flex-start;flex-direction:column}.file-actions{width:100%}.file-actions button{flex:1}}
 </style>
 </head>
 <body>
@@ -73,9 +79,15 @@
   <section id="files-panel" class="hidden">
     <div class="panel" style="margin-bottom:1.5rem">
       <form id="upload-form">
-        <label for="upload">upload a file (max. 100 MB)</label>
+        <label for="upload">upload a file (max. 10 GB)</label>
         <div class="row"><input id="upload" type="file" required style="flex:1;min-width:12rem"><button class="primary" type="submit">upload</button></div>
         <p id="upload-message" class="message" role="status"></p>
+<div id="upload-progress" class="progress hidden">
+<div class="progress-track"><div id="progress-bar" class="progress-bar"></div></div>
+<p id="progress-text" class="file-meta"></p>
+<button id="cancel-upload" type="button" class="danger">cancel upload</button>
+</div>
+
       </form>
     </div>
     <div class="toolbar"><h2>stored files</h2><button id="logout" type="button">logout</button></div>
@@ -91,7 +103,14 @@
   const uploadMessage = document.getElementById("upload-message");
   const fileList = document.getElementById("file-list");
 
-  function showLogin(message = "") {
+  async function readJson(response) {
+  const text = await response.text();
+  if (!text) return {};
+  try { return JSON.parse(text); }
+  catch { return { error: response.ok ? "Unexpected server response." : "Server error (" + response.status + ")." }; }
+}
+
+function showLogin(message = "") {
     loginPanel.classList.remove("hidden");
     filesPanel.classList.add("hidden");
     loginMessage.textContent = message;
@@ -157,8 +176,8 @@
   async function loadFiles() {
     const response = await fetch("/api/files", { cache: "no-store" });
     if (response.status === 401) { showLogin(); return; }
-    if (!response.ok) throw new Error((await response.json()).error || "Could not load files.");
-    const data = await response.json();
+    if (!response.ok) throw new Error((await readJson(response)).error || "Could not load files.");
+    const data = await readJson(response);
     showFiles();
     fileList.replaceChildren();
     if (!data.files.length) {
@@ -182,7 +201,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ password: document.getElementById("password").value })
       });
-      const data = await response.json();
+      const data = await readJson(response);
       if (!response.ok) throw new Error(data.error || "Login failed.");
       document.getElementById("password").value = "";
       await loadFiles();
@@ -193,31 +212,158 @@
     }
   });
 
-  uploadForm.addEventListener("submit", async event => {
-    event.preventDefault();
-    const input = document.getElementById("upload");
-    if (!input.files.length) return;
-    const button = uploadForm.querySelector("button");
-    button.disabled = true;
-    uploadMessage.textContent = "Uploading…";
+  const SINGLE_UPLOAD_MAX = 16 * 1024 * 1024;   // up to this size: one request to /api/files
+const MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024;
+const CONCURRENCY = 2;
+const MAX_RETRIES = 3;
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+const progressBox = document.getElementById("upload-progress");
+const progressBar = document.getElementById("progress-bar");
+const progressText = document.getElementById("progress-text");
+let currentUpload = null;
+
+class UploadError extends Error {
+  constructor(message, status = 0) { super(message); this.status = status; }
+}
+
+async function apiJson(url, options) {
+  const response = await fetch(url, options);
+  const data = await readJson(response);
+  if (!response.ok) throw new UploadError(data.error || "Request failed (" + response.status + ").", response.status);
+  return data;
+}
+
+const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  const timer = setTimeout(resolve, ms);
+  signal.addEventListener("abort", () => { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); }, { once: true });
+});
+
+function setProgress(done, total) {
+  const percent = total ? Math.round(done / total * 100) : 0;
+  progressBar.style.width = percent + "%";
+  progressText.textContent = "Uploading · " + percent + "% · " + done + " / " + total + " chunks";
+}
+
+async function uploadSmall(file, signal) {
+  const form = new FormData();
+  form.append("file", file);
+  return apiJson("/api/files", { method: "POST", body: form, signal });
+}
+
+async function uploadPartWithRetry(key, uploadId, partNumber, blob, signal) {
+  const url = "/api/upload/part?key=" + encodeURIComponent(key) +
+    "&uploadId=" + encodeURIComponent(uploadId) + "&part=" + partNumber;
+  for (let attempt = 0; ; attempt++) {
     try {
-      const form = new FormData();
-      form.append("file", input.files[0]);
-      const response = await fetch("/api/files", { method: "POST", body: form });
-      const data = await response.json();
-      if (response.status === 401) return showLogin("Your session expired. Please log in again.");
-      if (!response.ok) throw new Error(data.error || "Upload failed.");
-      input.value = "";
-      uploadMessage.textContent = "Upload complete.";
-      await loadFiles();
+      const data = await apiJson(url, { method: "PUT", body: blob, signal });
+      return { partNumber: data.partNumber, etag: data.etag };
     } catch (error) {
-      uploadMessage.textContent = error.message;
-    } finally {
-      button.disabled = false;
+      if (error.name === "AbortError") throw error;
+      const retryable = !(error instanceof UploadError) || error.status === 408 ||
+        error.status === 429 || error.status >= 500;
+      if (!retryable || attempt >= MAX_RETRIES) throw error;
+      await sleep(1000 * 2 ** attempt, signal);
     }
+  }
+}
+
+function abortRemote(key, uploadId) {
+  return fetch("/api/upload/abort", {
+    method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ key, uploadId })
+  }).catch(() => {});
+}
+
+async function uploadLarge(file, signal) {
+  const { key, uploadId, partSize, partCount } = await apiJson("/api/upload/create", {
+    method: "POST", headers: JSON_HEADERS, signal,
+    body: JSON.stringify({ name: file.name, type: file.type, size: file.size })
   });
 
-  document.getElementById("logout").addEventListener("click", async () => {
+  const inner = new AbortController();           // stops sibling chunks when one fails
+  const forward = () => inner.abort();
+  signal.addEventListener("abort", forward, { once: true });
+
+  const parts = new Array(partCount);
+  let nextIndex = 0, completed = 0, firstError = null;
+  setProgress(0, partCount);
+
+  async function worker() {
+    while (!firstError) {
+      const index = nextIndex++;
+      if (index >= partCount) return;
+      const blob = file.slice(index * partSize, Math.min(file.size, (index + 1) * partSize));
+      try {
+        parts[index] = await uploadPartWithRetry(key, uploadId, index + 1, blob, inner.signal);
+      } catch (error) {
+        if (!firstError) { firstError = error; inner.abort(); }
+        return;
+      }
+      completed++;
+      setProgress(completed, partCount);
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, partCount) }, worker));
+  signal.removeEventListener("abort", forward);
+
+  if (firstError || signal.aborted) {
+    await abortRemote(key, uploadId);
+    throw signal.aborted ? new DOMException("Aborted", "AbortError") : firstError;
+  }
+
+  try {
+    return await apiJson("/api/upload/complete", {
+      method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ key, uploadId, parts })
+    });
+  } catch (error) {
+    await abortRemote(key, uploadId);
+    throw error;
+  }
+}
+
+const warnBeforeLeaving = event => { event.preventDefault(); event.returnValue = ""; };
+
+uploadForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const input = document.getElementById("upload");
+  if (!input.files.length || currentUpload) return;
+
+  const file = input.files[0];
+  if (file.size > MAX_FILE_BYTES) { uploadMessage.textContent = "Files must be 10 GB or smaller."; return; }
+
+  const button = uploadForm.querySelector("button[type=submit]");
+  const controller = new AbortController();
+  currentUpload = controller;
+  button.disabled = true;
+  input.disabled = true;
+  uploadMessage.textContent = "";
+  progressBox.classList.remove("hidden");
+  setProgress(0, 1);
+  window.addEventListener("beforeunload", warnBeforeLeaving);
+
+  try {
+    if (file.size <= SINGLE_UPLOAD_MAX) await uploadSmall(file, controller.signal);
+    else await uploadLarge(file, controller.signal);
+    input.value = "";
+    uploadMessage.textContent = "Upload complete.";
+    await loadFiles();
+  } catch (error) {
+    if (error.status === 401) return showLogin("Your session expired. Please log in again.");
+    uploadMessage.textContent = error.name === "AbortError" ? "Upload cancelled." : error.message;
+  } finally {
+    window.removeEventListener("beforeunload", warnBeforeLeaving);
+    progressBox.classList.add("hidden");
+    button.disabled = false;
+    input.disabled = false;
+    currentUpload = null;
+  }
+});
+
+document.getElementById("cancel-upload").addEventListener("click", () => currentUpload?.abort());
+
+
+document.getElementById("logout").addEventListener("click", async () => {
     await fetch("/api/logout", { method: "POST" });
     showLogin();
   });
