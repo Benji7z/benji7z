@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Files — Benji</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    color-scheme:dark;
+    --bg:#15120f;--bg-raised:#1d1811;--ink:#d9cfbd;--amber:#e3a33d;
+    --amber-dim:#b9823a;--teal:#5fa89f;--rule:#3a3024;--muted:#9a8f7a;
+    --mono:"JetBrains Mono",ui-monospace,monospace;--sans:"Inter",ui-sans-serif,system-ui,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 var(--sans);min-height:100vh}
+  a{color:var(--amber)}
+  .wrap{width:min(46rem,100% - 3rem);margin:0 auto}
+  header{border-bottom:1px solid var(--rule);padding:1rem 0}
+  header .wrap{display:flex;justify-content:space-between;align-items:center}
+  .brand{font:700 .95rem var(--mono);color:var(--ink);text-decoration:none}
+  .brand span{color:var(--amber)}
+  .back{font:.8rem var(--mono);color:var(--muted);text-decoration:none}
+  .back:hover{color:var(--amber)}
+  main{padding:3rem 0}
+  .eyebrow{font:.8rem var(--mono);color:var(--amber-dim);margin:0 0 .6rem}
+  h1{font:700 1.5rem var(--mono);margin:0 0 .5rem}
+  .sub{color:var(--muted);margin:0 0 2rem}
+  .panel{background:var(--bg-raised);border:1px solid var(--rule);border-radius:10px;padding:1.4rem}
+  label{display:block;font:.8rem var(--mono);color:var(--teal);margin-bottom:.5rem}
+  input[type=password],input[type=file]{width:100%;font: .9rem var(--sans);color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:.75rem}
+  input[type=file]{padding:.55rem}
+  button{font:500 .82rem var(--mono);border:1px solid var(--amber-dim);border-radius:6px;background:transparent;color:var(--amber);padding:.65rem .9rem;cursor:pointer}
+  button:hover{background:#e3a33d18}
+  button:disabled{opacity:.5;cursor:wait}
+  .primary{background:var(--amber);color:#1a1208;border-color:var(--amber);font-weight:700}
+  .primary:hover{background:#efb451}
+  .danger{color:#d98b78;border-color:#805044}
+  .row{display:flex;gap:.7rem;align-items:center;flex-wrap:wrap}
+  .field{margin:1rem 0}
+  .message{min-height:1.5rem;color:#d98b78;font-size:.85rem;margin:.75rem 0 0}
+  .toolbar{display:flex;justify-content:space-between;align-items:center;gap:1rem;margin:0 0 1rem}
+  .toolbar h2{font:700 1rem var(--mono);margin:0}
+  .file-list{border-top:1px solid var(--rule)}
+  .file{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem 0;border-bottom:1px solid var(--rule)}
+  .file-info{min-width:0}
+  .file-name{font:.88rem var(--mono);overflow-wrap:anywhere;margin:0}
+  .file-meta{font-size:.75rem;color:var(--muted);margin:.2rem 0 0}
+  .file-actions{display:flex;gap:.5rem;flex-shrink:0}
+  .empty{color:var(--muted);font-size:.9rem;padding:1.5rem 0}
+  .hidden{display:none!important}
+  :focus-visible{outline:2px solid var(--amber);outline-offset:3px}
+  @media(max-width:32rem){main{padding-top:2rem}.file{align-items:flex-start;flex-direction:column}.file-actions{width:100%}.file-actions button{flex:1}}
+</style>
+</head>
+<body>
+<header><div class="wrap"><a class="brand" href="/">benji<span>@</span>dev</a><a class="back" href="/">← back to site</a></div></header>
+<main class="wrap">
+  <p class="eyebrow">$ access /private</p>
+  <h1>File storage</h1>
+  <p class="sub">Private files. Sign in to manage your uploads.</p>
+
+  <section id="login-panel" class="panel">
+    <form id="login-form">
+      <label for="password">shared password</label>
+      <div class="row"><input id="password" type="password" autocomplete="current-password" required style="flex:1;min-width:12rem"><button class="primary" type="submit">login</button></div>
+      <p id="login-message" class="message" role="status"></p>
+    </form>
+  </section>
+
+  <section id="files-panel" class="hidden">
+    <div class="panel" style="margin-bottom:1.5rem">
+      <form id="upload-form">
+        <label for="upload">upload a file (max. 100 MB)</label>
+        <div class="row"><input id="upload" type="file" required style="flex:1;min-width:12rem"><button class="primary" type="submit">upload</button></div>
+        <p id="upload-message" class="message" role="status"></p>
+      </form>
+    </div>
+    <div class="toolbar"><h2>stored files</h2><button id="logout" type="button">logout</button></div>
+    <div id="file-list" class="file-list"><p class="empty">Loading files…</p></div>
+  </section>
+</main>
+<script>
+  const loginPanel = document.getElementById("login-panel");
+  const filesPanel = document.getElementById("files-panel");
+  const loginForm = document.getElementById("login-form");
+  const loginMessage = document.getElementById("login-message");
+  const uploadForm = document.getElementById("upload-form");
+  const uploadMessage = document.getElementById("upload-message");
+  const fileList = document.getElementById("file-list");
+
+  function showLogin(message = "") {
+    loginPanel.classList.remove("hidden");
+    filesPanel.classList.add("hidden");
+    loginMessage.textContent = message;
+  }
+
+  function showFiles() {
+    loginPanel.classList.add("hidden");
+    filesPanel.classList.remove("hidden");
+  }
+
+  function formatSize(bytes) {
+    if (bytes < 1024) return bytes + " B";
+    const units = ["KB", "MB", "GB", "TB"];
+    let size = bytes / 1024;
+    let unit = 0;
+    while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++; }
+    return size.toFixed(size >= 10 ? 1 : 2) + " " + units[unit];
+  }
+
+  function addFile(file) {
+    const row = document.createElement("article");
+    row.className = "file";
+
+    const info = document.createElement("div");
+    info.className = "file-info";
+    const name = document.createElement("p");
+    name.className = "file-name";
+    name.textContent = file.name;
+    const meta = document.createElement("p");
+    meta.className = "file-meta";
+    meta.textContent = formatSize(file.size) + (file.uploaded ? " · " + new Date(file.uploaded).toLocaleString() : "");
+    info.append(name, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "file-actions";
+    const download = document.createElement("a");
+    download.href = "/api/file/" + encodeURIComponent(file.id);
+    download.textContent = "download";
+    download.style.cssText = "font: .78rem var(--mono);padding:.55rem .7rem;border:1px solid var(--rule);border-radius:6px;text-decoration:none";
+    const remove = document.createElement("button");
+    remove.className = "danger";
+    remove.type = "button";
+    remove.textContent = "delete";
+    remove.addEventListener("click", async () => {
+      if (!confirm("Delete " + file.name + "?")) return;
+      remove.disabled = true;
+      try {
+        const response = await fetch("/api/file/" + encodeURIComponent(file.id), { method: "DELETE" });
+        if (response.status === 401) return showLogin("Your session expired. Please log in again.");
+        if (!response.ok) throw new Error("Could not delete the file.");
+        row.remove();
+        if (!fileList.querySelector(".file")) fileList.innerHTML = '<p class="empty">No files uploaded yet.</p>';
+      } catch (error) {
+        alert(error.message);
+        remove.disabled = false;
+      }
+    });
+    actions.append(download, remove);
+    row.append(info, actions);
+    fileList.append(row);
+  }
+
+  async function loadFiles() {
+    const response = await fetch("/api/files", { cache: "no-store" });
+    if (response.status === 401) { showLogin(); return; }
+    if (!response.ok) throw new Error((await response.json()).error || "Could not load files.");
+    const data = await response.json();
+    showFiles();
+    fileList.replaceChildren();
+    if (!data.files.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = "No files uploaded yet.";
+      fileList.append(empty);
+      return;
+    }
+    data.files.forEach(addFile);
+  }
+
+  loginForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = loginForm.querySelector("button");
+    button.disabled = true;
+    loginMessage.textContent = "";
+    try {
+      const response = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: document.getElementById("password").value })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Login failed.");
+      document.getElementById("password").value = "";
+      await loadFiles();
+    } catch (error) {
+      showLogin(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  uploadForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    const input = document.getElementById("upload");
+    if (!input.files.length) return;
+    const button = uploadForm.querySelector("button");
+    button.disabled = true;
+    uploadMessage.textContent = "Uploading…";
+    try {
+      const form = new FormData();
+      form.append("file", input.files[0]);
+      const response = await fetch("/api/files", { method: "POST", body: form });
+      const data = await response.json();
+      if (response.status === 401) return showLogin("Your session expired. Please log in again.");
+      if (!response.ok) throw new Error(data.error || "Upload failed.");
+      input.value = "";
+      uploadMessage.textContent = "Upload complete.";
+      await loadFiles();
+    } catch (error) {
+      uploadMessage.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  document.getElementById("logout").addEventListener("click", async () => {
+    await fetch("/api/logout", { method: "POST" });
+    showLogin();
+  });
+
+  loadFiles().catch(error => showLogin(error.message));
+</script>
+</body>
+</html>
