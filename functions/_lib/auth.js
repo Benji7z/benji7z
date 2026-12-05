@@ -32,7 +32,7 @@ export function json(data, status = 200, headers = {}) {
 
 export function isSameOrigin(request) {
   const origin = request.headers.get("Origin");
-  return !origin || origin === new URL(request.url).origin;
+  return origin === new URL(request.url).origin;
 }
 
 export async function verifyPassword(password, storedHash) {
