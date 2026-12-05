@@ -73,7 +73,7 @@
   <section id="files-panel" class="hidden">
     <div class="panel" style="margin-bottom:1.5rem">
       <form id="upload-form">
-        <label for="upload">upload a file (max. 100 MB)</label>
+        <label for="upload">upload a file (large files supported)</label>
         <div class="row"><input id="upload" type="file" required style="flex:1;min-width:12rem"><button class="primary" type="submit">upload</button></div>
         <p id="upload-message" class="message" role="status"></p>
       </form>
@@ -83,146 +83,305 @@
   </section>
 </main>
 <script>
-  const loginPanel = document.getElementById("login-panel");
-  const filesPanel = document.getElementById("files-panel");
-  const loginForm = document.getElementById("login-form");
-  const loginMessage = document.getElementById("login-message");
-  const uploadForm = document.getElementById("upload-form");
-  const uploadMessage = document.getElementById("upload-message");
-  const fileList = document.getElementById("file-list");
+const SINGLE_UPLOAD_LIMIT = 64 * 1024 * 1024;
+const MULTIPART_CHUNK_SIZE = 64 * 1024 * 1024;
+const MAX_MULTIPART_PARTS = 10000;
 
-  function showLogin(message = "") {
-    loginPanel.classList.remove("hidden");
-    filesPanel.classList.add("hidden");
-    loginMessage.textContent = message;
-  }
+const loginPanel = document.getElementById("login-panel");
+const filesPanel = document.getElementById("files-panel");
+const loginForm = document.getElementById("login-form");
+const loginMessage = document.getElementById("login-message");
+const uploadForm = document.getElementById("upload-form");
+const uploadMessage = document.getElementById("upload-message");
+const fileList = document.getElementById("file-list");
+const uploadInput = document.getElementById("upload");
 
-  function showFiles() {
-    loginPanel.classList.add("hidden");
-    filesPanel.classList.remove("hidden");
-  }
+function showLogin(message = "") {
+  loginPanel.classList.remove("hidden");
+  filesPanel.classList.add("hidden");
+  loginMessage.textContent = message;
+}
 
-  function formatSize(bytes) {
-    if (bytes < 1024) return bytes + " B";
-    const units = ["KB", "MB", "GB", "TB"];
-    let size = bytes / 1024;
-    let unit = 0;
-    while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++; }
-    return size.toFixed(size >= 10 ? 1 : 2) + " " + units[unit];
-  }
+function showFiles() {
+  loginPanel.classList.add("hidden");
+  filesPanel.classList.remove("hidden");
+}
 
-  function addFile(file) {
-    const row = document.createElement("article");
-    row.className = "file";
+function formatSize(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  const units = ["KB", "MB", "GB", "TB"];
+  let size = bytes / 1024;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++; }
+  return size.toFixed(size >= 10 ? 1 : 2) + " " + units[unit];
+}
 
-    const info = document.createElement("div");
-    info.className = "file-info";
-    const name = document.createElement("p");
-    name.className = "file-name";
-    name.textContent = file.name;
-    const meta = document.createElement("p");
-    meta.className = "file-meta";
-    meta.textContent = formatSize(file.size) + (file.uploaded ? " · " + new Date(file.uploaded).toLocaleString() : "");
-    info.append(name, meta);
+async function apiJSON(url, options = {}) {
+  const response = await fetch(url, {
+    cache: "no-store",
+    credentials: "same-origin",
+    ...options
+  });
+  const text = await response.text();
+  let data = null;
 
-    const actions = document.createElement("div");
-    actions.className = "file-actions";
-    const download = document.createElement("a");
-    download.href = "/api/file/" + encodeURIComponent(file.id);
-    download.textContent = "download";
-    download.style.cssText = "font: .78rem var(--mono);padding:.55rem .7rem;border:1px solid var(--rule);border-radius:6px;text-decoration:none";
-    const remove = document.createElement("button");
-    remove.className = "danger";
-    remove.type = "button";
-    remove.textContent = "delete";
-    remove.addEventListener("click", async () => {
-      if (!confirm("Delete " + file.name + "?")) return;
-      remove.disabled = true;
-      try {
-        const response = await fetch("/api/file/" + encodeURIComponent(file.id), { method: "DELETE" });
-        if (response.status === 401) return showLogin("Your session expired. Please log in again.");
-        if (!response.ok) throw new Error("Could not delete the file.");
-        row.remove();
-        if (!fileList.querySelector(".file")) fileList.innerHTML = '<p class="empty">No files uploaded yet.</p>';
-      } catch (error) {
-        alert(error.message);
-        remove.disabled = false;
-      }
-    });
-    actions.append(download, remove);
-    row.append(info, actions);
-    fileList.append(row);
-  }
-
-  async function loadFiles() {
-    const response = await fetch("/api/files", { cache: "no-store" });
-    if (response.status === 401) { showLogin(); return; }
-    if (!response.ok) throw new Error((await response.json()).error || "Could not load files.");
-    const data = await response.json();
-    showFiles();
-    fileList.replaceChildren();
-    if (!data.files.length) {
-      const empty = document.createElement("p");
-      empty.className = "empty";
-      empty.textContent = "No files uploaded yet.";
-      fileList.append(empty);
-      return;
-    }
-    data.files.forEach(addFile);
-  }
-
-  loginForm.addEventListener("submit", async event => {
-    event.preventDefault();
-    const button = loginForm.querySelector("button");
-    button.disabled = true;
-    loginMessage.textContent = "";
+  if (text) {
     try {
-      const response = await fetch("/api/login", {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+
+  if (response.status === 401 && !url.startsWith("/api/login")) {
+    const error = new Error("Your session expired. Please log in again.");
+    error.status = 401;
+    throw error;
+  }
+
+  if (!response.ok) {
+    let message = data && typeof data.error === "string"
+      ? data.error
+      : "Request failed (HTTP " + response.status + ").";
+    if (response.status === 413) {
+      message = "Cloudflare rejected a request that was too large. Please retry; the upload uses smaller chunks.";
+    }
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
+  }
+
+  if (text && (!data || typeof data !== "object" || Array.isArray(data))) {
+    throw new Error("The server returned an invalid response. Please try again.");
+  }
+  return data || {};
+}
+
+function shouldRetry(error) {
+  return !Number.isInteger(error.status) || error.status === 408 || error.status === 429 || error.status >= 500;
+}
+
+function wait(milliseconds) {
+  return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+async function retryRequest(operation, attempts = 3) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (attempt >= attempts || !shouldRetry(error)) throw error;
+      await wait(400 * attempt);
+    }
+  }
+}
+
+function uploadQuery(action, id, uploadId, extra = {}) {
+  const params = new URLSearchParams({ action, id, uploadId, ...extra });
+  return "/api/uploads?" + params.toString();
+}
+
+async function abortMultipartUpload(upload) {
+  if (!upload || !upload.id || !upload.uploadId) return null;
+  try {
+    const response = await fetch(uploadQuery("abort", upload.id, upload.uploadId), {
+      method: "DELETE",
+      cache: "no-store",
+      credentials: "same-origin"
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data && data.alreadyCompleted && data.file ? data.file : null;
+  } catch {
+    // Cloudflare automatically aborts unfinished multipart uploads after seven days.
+    return null;
+  }
+}
+
+async function uploadMultipart(file) {
+  let upload = null;
+
+  try {
+    uploadMessage.textContent = "Starting large-file upload…";
+    upload = await apiJSON("/api/uploads?action=create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: file.name, size: file.size, type: file.type })
+    });
+
+    if (!upload.ok || typeof upload.id !== "string" || typeof upload.uploadId !== "string" || upload.partSize !== MULTIPART_CHUNK_SIZE) {
+      throw new Error("The server returned incomplete upload details.");
+    }
+
+    const partCount = Math.ceil(file.size / upload.partSize);
+    if (!Number.isSafeInteger(partCount) || partCount < 1 || partCount > MAX_MULTIPART_PARTS) {
+      throw new Error("This file is too large for the configured multipart upload limit.");
+    }
+
+    const uploadedParts = [];
+    for (let partNumber = 1; partNumber <= partCount; partNumber++) {
+      const start = (partNumber - 1) * upload.partSize;
+      const end = Math.min(start + upload.partSize, file.size);
+      const chunk = file.slice(start, end);
+      const result = await retryRequest(() => apiJSON(
+        uploadQuery("part", upload.id, upload.uploadId, { partNumber: String(partNumber) }),
+        { method: "PUT", body: chunk }
+      ));
+
+      if (result.partNumber !== partNumber || typeof result.etag !== "string" || !result.etag) {
+        throw new Error("The server returned invalid information for upload part " + partNumber + ".");
+      }
+      uploadedParts.push({ partNumber: result.partNumber, etag: result.etag });
+      uploadMessage.textContent = "Uploaded part " + partNumber + " of " + partCount + " (" + Math.round(end / file.size * 100) + "%).";
+    }
+
+    uploadMessage.textContent = "Finalizing upload…";
+    const completed = await retryRequest(() => apiJSON(
+      uploadQuery("complete", upload.id, upload.uploadId),
+      {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: document.getElementById("password").value })
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Login failed.");
-      document.getElementById("password").value = "";
-      await loadFiles();
-    } catch (error) {
-      showLogin(error.message);
-    } finally {
-      button.disabled = false;
-    }
-  });
+        body: JSON.stringify({ parts: uploadedParts })
+      }
+    ));
 
-  uploadForm.addEventListener("submit", async event => {
-    event.preventDefault();
-    const input = document.getElementById("upload");
-    if (!input.files.length) return;
-    const button = uploadForm.querySelector("button");
-    button.disabled = true;
-    uploadMessage.textContent = "Uploading…";
+    if (!completed.file || completed.file.id !== upload.id || completed.file.size !== file.size) {
+      throw new Error("The uploaded file could not be verified. Check the stored files before retrying.");
+    }
+    return completed.file;
+  } catch (error) {
+    const completedDespiteError = await abortMultipartUpload(upload);
+    if (completedDespiteError) return completedDespiteError;
+    throw error;
+  }
+}
+
+function addFile(file) {
+  const row = document.createElement("article");
+  row.className = "file";
+
+  const info = document.createElement("div");
+  info.className = "file-info";
+  const name = document.createElement("p");
+  name.className = "file-name";
+  name.textContent = file.name;
+  const meta = document.createElement("p");
+  meta.className = "file-meta";
+  meta.textContent = formatSize(file.size) + (file.uploaded ? " · " + new Date(file.uploaded).toLocaleString() : "");
+  info.append(name, meta);
+
+  const actions = document.createElement("div");
+  actions.className = "file-actions";
+  const download = document.createElement("a");
+  download.href = "/api/file/" + encodeURIComponent(file.id);
+  download.textContent = "download";
+  download.style.cssText = "font: .78rem var(--mono);padding:.55rem .7rem;border:1px solid var(--rule);border-radius:6px;text-decoration:none";
+  const remove = document.createElement("button");
+  remove.className = "danger";
+  remove.type = "button";
+  remove.textContent = "delete";
+  remove.addEventListener("click", async () => {
+    if (!confirm("Delete " + file.name + "?")) return;
+    remove.disabled = true;
     try {
-      const form = new FormData();
-      form.append("file", input.files[0]);
-      const response = await fetch("/api/files", { method: "POST", body: form });
-      const data = await response.json();
-      if (response.status === 401) return showLogin("Your session expired. Please log in again.");
-      if (!response.ok) throw new Error(data.error || "Upload failed.");
-      input.value = "";
-      uploadMessage.textContent = "Upload complete.";
-      await loadFiles();
+      await apiJSON("/api/file/" + encodeURIComponent(file.id), { method: "DELETE" });
+      row.remove();
+      if (!fileList.querySelector(".file")) fileList.innerHTML = '<p class="empty">No files uploaded yet.</p>';
     } catch (error) {
-      uploadMessage.textContent = error.message;
-    } finally {
-      button.disabled = false;
+      if (error.status === 401) showLogin(error.message);
+      else alert(error.message);
+      remove.disabled = false;
     }
   });
+  actions.append(download, remove);
+  row.append(info, actions);
+  fileList.append(row);
+}
 
-  document.getElementById("logout").addEventListener("click", async () => {
-    await fetch("/api/logout", { method: "POST" });
+async function loadFiles() {
+  let data;
+  try {
+    data = await apiJSON("/api/files");
+  } catch (error) {
+    if (error.status === 401) { showLogin(); return; }
+    throw error;
+  }
+
+  if (!Array.isArray(data.files)) throw new Error("The server returned an invalid file list.");
+  showFiles();
+  fileList.replaceChildren();
+  if (!data.files.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "No files uploaded yet.";
+    fileList.append(empty);
+    return;
+  }
+  data.files.forEach(addFile);
+}
+
+loginForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = loginForm.querySelector("button");
+  button.disabled = true;
+  loginMessage.textContent = "";
+  try {
+    await apiJSON("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: document.getElementById("password").value })
+    });
+    document.getElementById("password").value = "";
+    await loadFiles();
+  } catch (error) {
+    showLogin(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+uploadForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const file = uploadInput.files[0];
+  if (!file) return;
+
+  const button = uploadForm.querySelector("button");
+  button.disabled = true;
+  uploadInput.disabled = true;
+  uploadMessage.textContent = "Preparing upload…";
+
+  try {
+    if (file.size > SINGLE_UPLOAD_LIMIT) {
+      await uploadMultipart(file);
+    } else {
+      const form = new FormData();
+      form.append("file", file);
+      await apiJSON("/api/files", { method: "POST", body: form });
+    }
+
+    uploadInput.value = "";
+    uploadMessage.textContent = "Upload complete.";
+    await loadFiles();
+  } catch (error) {
+    if (error.status === 401) showLogin(error.message);
+    else uploadMessage.textContent = error.message;
+  } finally {
+    button.disabled = false;
+    uploadInput.disabled = false;
+  }
+});
+
+document.getElementById("logout").addEventListener("click", async () => {
+  try {
+    await apiJSON("/api/logout", { method: "POST" });
+  } catch {
+    // Logging out locally is still useful if the server is temporarily unreachable.
+  } finally {
     showLogin();
-  });
+  }
+});
 
-  loadFiles().catch(error => showLogin(error.message));
+loadFiles().catch(error => showLogin(error.message));
 </script>
 </body>
 </html>
