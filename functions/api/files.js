@@ -1,13 +1,5 @@
 import { hasSession, isSameOrigin, json } from "../_lib/auth.js";
-
-const MAX_FILE_SIZE = 100 * 1024 * 1024;
-
-function cleanFilename(name) {
-  return Array.from(String(name || "file")).filter(char => {
-    const code = char.charCodeAt(0);
-    return char !== "/" && char !== String.fromCharCode(92) && code >= 32 && code !== 127;
-  }).join("").trim().slice(0, 180) || "file";
-}
+import { cleanFilename, SINGLE_UPLOAD_MAX } from "../_lib/upload.js";
 
 export async function onRequest({ request, env }) {
   if (!await hasSession(request, env.FILE_HOST_SESSION_SECRET)) {
@@ -40,6 +32,11 @@ export async function onRequest({ request, env }) {
   if (request.method === "POST") {
     if (!isSameOrigin(request)) return json({ error: "Invalid origin" }, 403);
 
+    const declared = Number(request.headers.get("Content-Length"));
+    if (Number.isFinite(declared) && declared > SINGLE_UPLOAD_MAX + 1024 * 1024) {
+      return json({ error: "Use chunked upload for files over 32 MB" }, 413);
+    }
+
     let form;
     try {
       form = await request.formData();
@@ -49,7 +46,7 @@ export async function onRequest({ request, env }) {
 
     const file = form.get("file");
     if (!file || typeof file.arrayBuffer !== "function") return json({ error: "No file selected" }, 400);
-    if (file.size > MAX_FILE_SIZE) return json({ error: "Files must be 100 MB or smaller" }, 413);
+    if (file.size > SINGLE_UPLOAD_MAX) return json({ error: "Single uploads must be 32 MB or smaller" }, 413);
 
     const id = crypto.randomUUID();
     await env.FILE_STORAGE.put(id, await file.arrayBuffer(), {
