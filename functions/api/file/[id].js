@@ -19,7 +19,7 @@ export async function onRequest({ request, env, params }) {
     if (!object) return json({ error: "File not found" }, 404);
 
     const filename = object.customMetadata?.filename || "download";
-    const safeFallback = filename.replace(/[^a-zA-Z0-9._ -]/g, "_").replace(/["\\\\]/g, "_");
+    const safeFallback = filename.replace(/[^a-zA-Z0-9._ -]/g, "_").replaceAll(String.fromCharCode(34), "_").replaceAll(String.fromCharCode(92), "_");
     const headers = new Headers();
     object.writeHttpMetadata(headers);
     headers.set("Content-Type", object.httpMetadata?.contentType || "application/octet-stream");
