@@ -3,11 +3,10 @@ import { hasSession, isSameOrigin, json } from "../_lib/auth.js";
 const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
 function cleanFilename(name) {
-  return String(name || "file")
-    .replace(/[\\/\\\\]/g, "_")
-    .replace(/[\\x00-\\x1f\\x7f]/g, "")
-    .trim()
-    .slice(0, 180) || "file";
+  return Array.from(String(name || "file")).filter(char => {
+    const code = char.charCodeAt(0);
+    return char !== "/" && char !== String.fromCharCode(92) && code >= 32 && code !== 127;
+  }).join("").trim().slice(0, 180) || "file";
 }
 
 export async function onRequest({ request, env }) {
