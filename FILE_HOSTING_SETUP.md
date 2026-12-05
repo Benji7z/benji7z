@@ -47,15 +47,11 @@ In the Pages project, open **Settings → Variables and Secrets** and add these 
 
 Add them to the **Production** environment. Add them to **Preview** too if you want to test the feature on branch preview deployments.
 
-## 6. Deploy and test
-
-After saving the binding and secrets, trigger a new deployment. Open `/files.html`, log in, upload a small test file, download it, and delete it.
-
 ## 5. Upload behavior and limits
 
 - Files up to 64 MiB use a regular single-request upload.
 - Larger files are split in the browser into 64 MiB parts. The Pages Function sends each part to R2 using Cloudflare's R2 multipart API.
-- The 64 MiB part size stays below Cloudflare's documented 100 MB incoming request-body limit for Free and Pro zones. R2 requires each non-final part to be at least 5 MiB and supports up to 10,000 parts. With this project's 64 MiB part size, the project-level maximum is 625 GiB per file.
+- The 64 MiB part size stays below Cloudflare's documented 100 MB incoming request-body limit on Free and Pro zones. R2 requires each non-final part to be at least 5 MiB and supports up to 10,000 parts. With this project's 64 MiB part size, the project-level maximum is 625 GiB per file.
 - Failed parts are retried during the current upload. Unfinished R2 multipart uploads are automatically aborted by R2 after seven days.
 
 No R2 public access, R2 API credentials, or additional Pages secrets are needed for multipart uploads. The bucket remains private and all upload actions require the existing authenticated session.
@@ -66,8 +62,10 @@ Official references:
 - [R2 multipart uploads from Workers](https://developers.cloudflare.com/r2/api/workers/workers-multipart-usage/)
 - [R2 upload limits and part sizes](https://developers.cloudflare.com/r2/objects/upload-objects/)
 
-Sessions use a signed, HTTP-only, secure cookie and expire after seven days. Files are only accessed through authenticated Pages Functions; the R2 bucket itself stays private.
+## 6. Deploy and test
 
-Do not put the password, password hash, or session secret in the Git repository.
+After saving the binding and secrets, trigger a new deployment. Open `/files.html`, log in, upload a small test file, download it, and delete it. Then test a file larger than 64 MiB (for example, the 660 MB video) and verify that the downloaded file opens correctly.
+
+Sessions use a signed, HTTP-only, secure cookie and expire after seven days. Files are only accessed through authenticated Pages Functions; the R2 bucket itself stays private.
 
 Do not put the password, password hash, or session secret in the Git repository.
