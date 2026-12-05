@@ -15,7 +15,7 @@ export async function onRequest({ request, env }) {
     return json({ error: "Invalid request" }, 400);
   }
 
-  if (typeof body.password !== "string" || body.password.length > 1024) {
+  if (!body || typeof body !== "object" || typeof body.password !== "string" || body.password.length > 1024) {
     return json({ error: "Invalid password" }, 400);
   }
 
