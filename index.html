@@ -235,5 +235,64 @@
 
 </main>
 
+
+<script>
+  (async () => {
+    try {
+      const response = await fetch("/api/projects");
+      if (!response.ok) return;
+
+      const projects = await response.json();
+      const container = document.querySelector(".proj");
+      if (!Array.isArray(projects) || !container) return;
+
+      for (const project of projects) {
+        if (!project || typeof project.name !== "string" ||
+            project.name.toLowerCase() === "meimeibot") {
+          continue;
+        }
+
+        const card = document.createElement("div");
+        card.className = "card";
+
+        const heading = document.createElement("h3");
+        heading.textContent = project.name;
+        card.appendChild(heading);
+
+        const description = document.createElement("p");
+        description.textContent = project.desc || "";
+        card.appendChild(description);
+
+        const tags = document.createElement("div");
+        tags.className = "tags";
+        for (const tag of Array.isArray(project.tags) ? project.tags : []) {
+          if (typeof tag !== "string") continue;
+          const span = document.createElement("span");
+          span.className = "tag";
+          span.textContent = tag;
+          tags.appendChild(span);
+        }
+        card.appendChild(tags);
+
+        const sourceLine = document.createElement("p");
+        sourceLine.className = "contact-line";
+        sourceLine.appendChild(document.createTextNode("→ "));
+
+        const sourceLink = document.createElement("a");
+        sourceLink.href = project.url;
+        sourceLink.target = "_blank";
+        sourceLink.rel = "noopener";
+        sourceLink.textContent = "source";
+        sourceLine.appendChild(sourceLink);
+        card.appendChild(sourceLine);
+
+        container.appendChild(card);
+      }
+    } catch {
+      // Keep the static project card as the fallback.
+    }
+  })();
+</script>
+
 </body>
 </html>
