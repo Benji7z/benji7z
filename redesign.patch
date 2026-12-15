@@ -1,0 +1,768 @@
+diff --git a/functions/api/projects.js b/functions/api/projects.js
+index ceb1291..a51dfa0 100644
+--- a/functions/api/projects.js
++++ b/functions/api/projects.js
+@@ -1,53 +1,76 @@
+-export async function onRequestGet({ request, env, waitUntil }) {
+-  const cache = caches.default;
+-  const cached = await cache.match(request);
++// GET /api/projects
++// Every public, non-fork, non-archived repo of OWNER, except repos tagged
++// with the "portfolioignore" topic. Returns name, description, url and the
++// language names (largest first) with their GitHub colors. No percentages.
+ 
+-  if (cached) {
+-    return cached;
+-  }
++const OWNER = "Benji7z";
++const IGNORE_TOPIC = "portfolioignore";
++const MAX_REPOS = 40; // each repo costs one extra subrequest (limit: 50 on the free plan)
++const FALLBACK_COLOR = "#8b949e";
+ 
+-  const headers = new Headers({
+-    "Accept": "application/vnd.github+json",
+-    "User-Agent": "portfolio"
++// GitHub's API does not return language colors, so they are mapped here.
++const COLORS = {
++  "Assembly": "#6E4C13", "Batchfile": "#C1F12E", "C": "#555555", "C#": "#178600",
++  "C++": "#f34b7d", "CMake": "#DA3434", "CSS": "#563d7c", "Dart": "#00B4AB",
++  "Dockerfile": "#384d54", "Elixir": "#6e4a7e", "GLSL": "#5686a5", "Go": "#00ADD8",
++  "HTML": "#e34c26", "Haskell": "#5e5086", "Java": "#b07219", "JavaScript": "#f1e05a",
++  "Jupyter Notebook": "#DA5B0B", "Kotlin": "#A97BFF", "Lua": "#000080", "Makefile": "#427819",
++  "Nix": "#7e7eff", "PHP": "#4F5D95", "PowerShell": "#012456", "Python": "#3572A5",
++  "Ruby": "#701516", "Rust": "#dea584", "SCSS": "#c6538c", "Shell": "#89e051",
++  "Svelte": "#ff3e00", "Swift": "#F05138", "TypeScript": "#3178c6", "Vim Script": "#199f4b",
++  "Vue": "#41b883", "Zig": "#ec915c"
++};
++
++function json(body, status, extra) {
++  return new Response(JSON.stringify(body), {
++    status,
++    headers: { "Content-Type": "application/json; charset=utf-8", ...extra }
+   });
++}
+ 
+-  if (env.GITHUB_TOKEN) {
+-    headers.set("Authorization", `Bearer ${env.GITHUB_TOKEN}`);
+-  }
++export async function onRequestGet({ request, env, waitUntil }) {
++  const cache = caches.default;
++  const cached = await cache.match(request);
++  if (cached) return cached;
++
++  const headers = { Accept: "application/vnd.github+json", "User-Agent": "portfolio" };
++  if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+ 
+   const upstream = await fetch(
+-    "https://api.github.com/search/repositories?q=user:Benji7z+topic:portfolio&sort=updated",
++    `https://api.github.com/users/${OWNER}/repos?type=owner&sort=pushed&per_page=100`,
+     { headers }
+   );
+-
+   if (!upstream.ok) {
+-    return new Response("[]", {
+-      status: 502,
+-      headers: {
+-        "Content-Type": "application/json; charset=utf-8",
+-        "X-Upstream-Status": String(upstream.status)
+-      }
+-    });
++    return json([], 502, { "X-Upstream-Status": String(upstream.status) });
+   }
+ 
+-  const data = await upstream.json();
+-  const projects = (data.items || [])
+-    .filter(repo => !repo.fork && !repo.archived)
+-    .map(repo => ({
+-      name: repo.name,
+-      desc: repo.description,
+-      url: repo.html_url,
+-      tags: [...new Set([repo.language, ...(repo.topics || [])]
+-        .filter(tag => tag && tag !== "portfolio"))]
+-    }));
+-
+-  const response = new Response(JSON.stringify(projects), {
+-    headers: {
+-      "Content-Type": "application/json; charset=utf-8",
+-      "Cache-Control": "public, max-age=3600"
++  const repos = (await upstream.json())
++    .filter(r => !r.fork && !r.archived && !r.private && !(r.topics || []).includes(IGNORE_TOPIC))
++    .slice(0, MAX_REPOS);
++
++  let degraded = false;
++  const projects = await Promise.all(repos.map(async r => {
++    let names = [];
++    try {
++      const res = await fetch(r.languages_url, { headers });
++      if (res.ok) names = Object.keys(await res.json()); // GitHub lists the largest first
++      else degraded = true;
++    } catch {
++      degraded = true;
+     }
+-  });
++    if (!names.length && r.language) names = [r.language];
++
++    return {
++      name: r.name,
++      desc: r.description,
++      url: r.html_url,
++      langs: names.map(name => ({ name, color: COLORS[name] || FALLBACK_COLOR }))
++    };
++  }));
+ 
++  // If some language lookups failed, only cache briefly so it self-heals.
++  const ttl = degraded ? 300 : 3600;
++  const response = json(projects, 200, { "Cache-Control": `public, max-age=${ttl}` });
+   waitUntil(cache.put(request, response.clone()));
+   return response;
+ }
+diff --git a/index.html b/index.html
+index 4ceab24..1e82fe5 100644
+--- a/index.html
++++ b/index.html
+@@ -1,298 +1,367 @@
+ <!DOCTYPE html>
+ <html lang="en">
+ <head>
+-<meta charset="utf-8">
+-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+-<title>Benji — dev</title>
+-<link rel="preconnect" href="https://fonts.googleapis.com">
+-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+-<style>
+-  :root{
+-    color-scheme: dark;
+-    --bg: #15120f;
+-    --bg-raised: #1d1811;
+-    --paper: #efe7d8;
+-    --ink: #d9cfbd;
+-    --amber: #e3a33d;
+-    --amber-dim: #b9823a;
+-    --teal: #5fa89f;
+-    --rule: #3a3024;
+-    --muted: #9a8f7a;
+-    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+-    --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+-  }
+-  :root:not([data-theme="dark"]) {
+-    @media (prefers-color-scheme: light) {
+-      --bg: #efe7d8;
+-      --bg-raised: #e6dcc8;
+-      --paper: #15120f;
+-      --ink: #1f1a13;
+-      --rule: #d8cbae;
+-      --muted: #6b6150;
++  <meta charset="utf-8">
++  <meta name="viewport" content="width=device-width, initial-scale=1">
++  <meta name="theme-color" content="#232831">
++  <title>Benji — dev</title>
++  <style>
++    :root {
++      color-scheme: dark;
++      --bg: #232831;
++      --side: #1c2028;
++      --card: #2e3440;
++      --card-hi: #3b4252;
++      --text: #eceff4;
++      --muted: #d8dee9;
++      --line: #3b4252;
++      --accent: #88c0d0;
++      --accent-soft: #1c3640;
++      --accent-text: #dcecf1;
++      --skill-bg: #345461;
++      --skill-border: #527987;
++      --skill-text: #edf7f8;
++      --spring: cubic-bezier(.38, 1.21, .22, 1);
++      --font: "Google Sans Flex", "Segoe UI", system-ui, -apple-system, sans-serif;
++      --mono: "Commit Mono", ui-monospace, monospace;
+     }
+-  }
+-  :root[data-theme="light"]{
+-    --bg: #efe7d8;
+-    --bg-raised: #e6dcc8;
+-    --paper: #15120f;
+-    --ink: #1f1a13;
+-    --rule: #d8cbae;
+-    --muted: #6b6150;
+-  }
+-  *,*::before,*::after{ box-sizing: border-box; }
+-  html{ scroll-behavior: smooth; scroll-padding-top: calc(1.5rem + env(safe-area-inset-top,0px)); }
+-  body{
+-    margin:0;
+-    background: var(--bg);
+-    color: var(--ink);
+-    font-family: var(--font-sans);
+-    line-height: 1.6;
+-    padding-top: env(safe-area-inset-top,0px);
+-    padding-bottom: env(safe-area-inset-bottom,0px);
+-  }
+-  /* true black/white are never used; ink/paper carry contrast */
+-  ::selection{ background: var(--amber); color: #1a1208; }
+-
+-  .wrap{ max-width: 46rem; margin: 0 auto; padding: 0 1.5rem; }
+-
+-  /* ---- top bar ---- */
+-  header{
+-    position: sticky; top: 0; z-index: 5;
+-    background: color-mix(in oklab, var(--bg) 88%, transparent);
+-    backdrop-filter: blur(8px);
+-    border-bottom: 1px solid var(--rule);
+-  }
+-  header .wrap{ display:flex; align-items:center; justify-content:space-between; padding-top: .9rem; padding-bottom: .9rem; max-width: 46rem; }
+-  .brand{ font-family: var(--font-mono); font-weight: 700; font-size: .95rem; color: var(--ink); }
+-  .brand span{ color: var(--amber); }
+-  nav{ display:flex; gap: 1.25rem; font-family: var(--font-mono); font-size: .8rem; }
+-  nav a{ color: var(--muted); text-decoration:none; }
+-  nav a:hover{ color: var(--amber); }
+-
+-  /* ---- hero / terminal ---- */
+-  .hero{ padding: 3.5rem 0 2.5rem; }
+-  .term{
+-    background: var(--bg-raised);
+-    border: 1px solid var(--rule);
+-    border-radius: 10px;
+-    overflow: hidden;
+-  }
+-  .term-bar{
+-    display:flex; align-items:center; gap: .4rem;
+-    padding: .6rem .8rem; border-bottom: 1px solid var(--rule);
+-  }
+-  .dot{ width:.6rem; height:.6rem; border-radius:50%; background: var(--rule); }
+-  .term-title{ margin-left: .5rem; font-family: var(--font-mono); font-size: .72rem; color: var(--muted); }
+-  .term-body{ padding: 1.3rem 1.3rem 1.6rem; font-family: var(--font-mono); font-size: .92rem; }
+-  .term-body .ln{ color: var(--muted); }
+-  .term-body .prompt{ color: var(--teal); }
+-  .term-out{ margin: .5rem 0 0; color: var(--ink); }
+-  .term-out .role{ color: var(--amber); font-weight: 700; }
+-  .cursor{
+-    display:inline-block; width: .55em; height: 1em; margin-left: .15em;
+-    background: var(--amber); vertical-align: -0.15em;
+-    animation: blink 1.1s steps(1) infinite;
+-  }
+-  @keyframes blink{ 50%{ opacity: 0; } }
+-  .tagline{ margin: 1.3rem 0 0; max-width: 34rem; font-size: 1.05rem; color: var(--ink); }
+-  .tagline .muted{ color: var(--muted); }
+-
+-  /* ---- fastfetch ---- */
+-  .fastfetch{ display:flex; gap: 1.4rem; flex-wrap: wrap; align-items: center; }
+-  .ascii-art{
+-    margin:0; font-family: var(--font-mono); color: var(--amber);
+-    font-size: .3rem; line-height: .32rem; white-space: pre; flex-shrink: 0;
+-  }
+-  .ff-info{ font-family: var(--font-mono); font-size: .82rem; min-width: 12rem; }
+-  .ff-name{ color: var(--ink); font-weight: 700; font-size: .95rem; }
+-  .ff-name span{ color: var(--amber); }
+-  .ff-rule{ color: var(--rule); margin: .2rem 0 .6rem; }
+-  .ff-info dl{ margin:0; display:grid; grid-template-columns: auto 1fr; gap: .25rem .7rem; }
+-  .ff-info dt{ color: var(--teal); margin:0; }
+-  .ff-info dd{ color: var(--ink); margin:0; }
+-
+-  /* ---- sections ---- */
+-  section{ padding: 2.6rem 0; border-top: 1px solid var(--rule); }
+-  .section-head{ font-family: var(--font-mono); font-size: .8rem; color: var(--amber-dim); margin: 0 0 1.1rem; }
+-  .section-head::before{ content: "$ "; color: var(--teal); }
+-  h2{ font-family: var(--font-mono); font-size: 1.1rem; margin: 0 0 1rem; font-weight: 700; }
+-  p{ margin: 0 0 .9rem; }
+-  p:last-child{ margin-bottom: 0; }
+-
+-  /* ---- skills: ls -la table ---- */
+-  .ls{
+-    width: 100%; border-collapse: collapse;
+-    font-family: var(--font-mono); font-size: .84rem;
+-  }
+-  .ls caption{ text-align:left; color: var(--muted); font-size: .78rem; margin-bottom: .6rem; }
+-  .ls th{ text-align:left; color: var(--muted); font-weight: 500; padding: .3rem .6rem .5rem 0; border-bottom: 1px solid var(--rule); }
+-  .ls td{ padding: .45rem .6rem .45rem 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+-  .ls tr:last-child td{ border-bottom: none; }
+-  .perm{ color: var(--teal); white-space: nowrap; }
+-  .fname{ color: var(--amber); font-weight: 700; white-space: nowrap; }
+-  .fnote{ color: var(--ink); }
+-  .group-label{ color: var(--muted); font-size: .72rem; padding-top: 1rem; }
+-
+-  /* ---- projects ---- */
+-  .proj{
+-    display:grid; gap: .9rem;
+-  }
+-  .card{
+-    border: 1px solid var(--rule); border-radius: 8px;
+-    padding: 1.1rem 1.2rem;
+-    background: color-mix(in oklab, var(--bg-raised) 60%, transparent);
+-  }
+-  .card h3{ margin: 0 0 .35rem; font-size: 1rem; font-family: var(--font-mono); }
+-  .card p{ color: var(--ink); font-size: .92rem; }
+-  .tags{ margin-top: .7rem; display:flex; flex-wrap:wrap; gap: .4rem; }
+-  .tag{
+-    font-family: var(--font-mono); font-size: .68rem; color: var(--teal);
+-    border: 1px solid var(--rule); border-radius: 999px; padding: .15rem .55rem;
+-  }
+-
+-  /* ---- contact ---- */
+-  .contact-line{ font-family: var(--font-mono); font-size: .92rem; }
+-  .contact-line a{ color: var(--amber); text-decoration: underline; text-underline-offset: 3px; }
+-
+-  footer{ padding: 2rem 0 calc(2.5rem + env(safe-area-inset-bottom,0px)); color: var(--muted); font-family: var(--font-mono); font-size: .72rem; }
+-
+-  :focus-visible{ outline: 2px solid var(--amber); outline-offset: 2px; }
+-  @media (prefers-reduced-motion: reduce){ .cursor{ animation: none; } }
+-
+-  @media (max-width: 30rem){
+-    .hero{ padding-top: 2.2rem; }
+-    .term-body{ font-size: .82rem; }
+-    nav{ gap: .85rem; }
+-    .ascii-art{ font-size: .26rem; line-height: .28rem; }
+-  }
+-</style>
+-</head>
+-<body>
+ 
+-<header>
+-  <div class="wrap">
+-    <div class="brand">benji<span>@</span>dev</div>
+-    <nav>
+-      <a href="#skills">skills</a>
+-      <a href="#projects">projects</a>
+-      <a href="#contact">contact</a>
+-      <a href="/files.html">files</a>
+-    </nav>
+-  </div>
+-</header>
+-
+-<main class="wrap">
+-
+-  <section class="hero" style="border-top:none;">
+-    <div class="term">
+-      <div class="term-bar">
+-        <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+-        <span class="term-title">benji@dev — zsh</span>
+-      </div>
+-      <div class="term-body">
+-        <div class="ln"><span class="prompt">~$</span> whoami</div>
+-        <p class="term-out"><span class="role">Benji</span> — self-taught developer<span class="cursor"></span></p>
+-        <div class="ln" style="margin-top:.5rem;"><span class="prompt">~$</span> cat school.txt</div>
+-        <p class="term-out"><span class="role">HTL Grieskirchen</span></p>
+-      </div>
+-    </div>
+-  </section>
+-
+-  <section id="skills">
+-    <p class="section-head">ls -la ~/skills</p>
+-    <table class="ls">
+-      <tr><th>perms</th><th>name</th><th>notes</th></tr>
+-      <tr><td class="perm">-rwxr-xr-x</td><td class="fname">C</td><td class="fnote">systems programming, TUI apps built on termbox2</td></tr>
+-      <tr><td class="perm">-rwxr-xr-x</td><td class="fname">Python</td><td class="fnote">Discord bots, automation, daily driver</td></tr>
+-      <tr><td class="perm">-rwxr-xr-x</td><td class="fname">x86_64 asm</td><td class="fnote">learning low-level internals by hand</td></tr>
+-      <tr><td class="perm">-rwxr-xr-x</td><td class="fname">JS / TypeScript</td><td class="fnote">web-side tooling when a project needs it</td></tr>
+-      <tr><td class="perm">-rwxr-xr-x</td><td class="fname">Java</td><td class="fnote">basic knowledge</td></tr>
+-      <tr><td class="perm">drwxr-xr-x</td><td class="fname">Linux/</td><td class="fnote">daily environment, aiming toward sysadmin work</td></tr>
+-      <tr><td class="perm">-rwxr-xr-x</td><td class="fname">Git</td><td class="fnote">version control for everything above</td></tr>
+-      <tr><td class="perm">-rwxr-xr-x</td><td class="fname">discord.py</td><td class="fnote">bot development on the Discord API</td></tr>
+-      <tr><td class="perm">-rwxr-xr-x</td><td class="fname">termbox2</td><td class="fnote">terminal UI rendering in C</td></tr>
+-    </table>
+-  </section>
+-
+-  <section id="projects">
+-    <p class="section-head">ls ~/projects</p>
+-    <div class="proj">
+-      <div class="card">
+-        <h3>MeiMeiBot (FoC)</h3>
+-        <p>A moderation and ticketing bot for an active Discord server, handling day-to-day server management. See it in action on the server it was built for.</p>
+-        <div class="tags"><span class="tag">Python</span><span class="tag">discord.py</span></div>
+-        <p class="contact-line" style="margin-top:.8rem;">→ <a href="https://discord.com/invite/DEFUWnPkkX" target="_blank" rel="noopener">join the server</a></p>
+-      </div>
+-    </div>
+-  </section>
+ 
+-  <section id="contact">
+-    <p class="section-head">cat contact.txt</p>
+-    <p class="contact-line">github: <a href="https://github.com/Benji7z" target="_blank" rel="noopener">github.com/Benji7z</a></p>
+-    <p class="contact-line">discord: <span style="color:var(--ink);">benji1278</span></p>
+-  </section>
+ 
+-</main>
++    * { box-sizing: border-box; }
++    html, body { min-height: 100%; }
++    body {
++      margin: 0;
++      display: grid;
++      grid-template-columns: minmax(290px, 360px) minmax(0, 1fr);
++      background: var(--bg);
++      color: var(--text);
++      font: 400 1rem/1.5rem var(--font);
++    }
+ 
++    aside {
++      position: sticky;
++      top: 0;
++      align-self: start;
++      height: 100vh;
++      height: 100dvh;
++      overflow-y: auto;
++      padding: 20px;
++      background: var(--side);
++    }
+ 
+-<script>
+-  (async () => {
+-    try {
+-      const response = await fetch("/api/projects");
+-      if (!response.ok) return;
++    .profile {
++      padding: 24px;
++      border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
++      border-radius: 28px;
++      background: var(--card);
++    }
+ 
+-      const projects = await response.json();
+-      const container = document.querySelector(".proj");
+-      if (!Array.isArray(projects) || !container) return;
++    .avatar {
++      display: grid;
++      width: 88px;
++      height: 88px;
++      place-items: center;
++      overflow: hidden;
++      border-radius: 28px;
++      background: var(--accent-soft);
++      color: var(--accent-text);
++      font-size: 2.5rem;
++      font-weight: 650;
++      line-height: 1;
++    }
+ 
+-      for (const project of projects) {
+-        if (!project || typeof project.name !== "string" ||
+-            project.name.toLowerCase() === "meimeibot") {
+-          continue;
+-        }
++    .profile h1 {
++      margin: 16px 0 0;
++      font-size: 1.6rem;
++      font-weight: 650;
++      line-height: 2rem;
++    }
+ 
+-        const card = document.createElement("div");
+-        card.className = "card";
+-
+-        const heading = document.createElement("h3");
+-        heading.textContent = project.name;
+-        card.appendChild(heading);
+-
+-        const description = document.createElement("p");
+-        description.textContent = project.desc || "";
+-        card.appendChild(description);
+-
+-        const tags = document.createElement("div");
+-        tags.className = "tags";
+-        for (const tag of Array.isArray(project.tags) ? project.tags : []) {
+-          if (typeof tag !== "string") continue;
+-          const span = document.createElement("span");
+-          span.className = "tag";
+-          span.textContent = tag;
+-          tags.appendChild(span);
+-        }
+-        card.appendChild(tags);
++    .school {
++      margin: 3px 0 0;
++      color: var(--muted);
++      font-size: .9rem;
++      line-height: 1.35rem;
++    }
++
++    .about {
++      margin: 16px 0 0;
++    }
++    .about h2 {
++      margin: 0 0 5px;
++      font-size: .95rem;
++      font-weight: 650;
++      letter-spacing: .015em;
++    }
++    .about p {
++      margin: 0;
++      color: var(--muted);
++      font-size: .875rem;
++      line-height: 1.4rem;
++    }
++
++    .contacts, .skills {
++      display: flex;
++      flex-wrap: wrap;
++      gap: 9px;
++      margin: 18px 0 0;
++      padding: 0;
++      list-style: none;
++    }
++
++    .contacts li { flex: 1 1 100%; }
++    .contacts a, .contacts .contact-static {
++      display: flex;
++      justify-content: space-between;
++      gap: 12px;
++      padding: 10px 14px;
++      border-radius: 9999px;
++      background: var(--accent-soft);
++      color: var(--accent-text);
++      text-decoration: none;
++      font-size: .875rem;
++      font-weight: 550;
++      line-height: 1.25rem;
++      transition: background 150ms ease;
++    }
++    .contacts a:hover { background: var(--card-hi); }
++    .contacts a span:last-child {
++      font-family: var(--mono);
++      font-size: .8rem;
++      opacity: .9;
++    }
++
++    .section-heading {
++      margin: 24px 0 0;
++      font-size: .95rem;
++      font-weight: 650;
++      letter-spacing: .015em;
++    }
++
++    /* Profile skill bubbles: intentionally separate from project language chips. */
++    .skills { margin-top: 12px; }
++    .skills li {
++      padding: 6px 12px;
++      border: 1px solid var(--skill-border);
++      border-radius: 9999px;
++      background: var(--skill-bg);
++      color: var(--skill-text);
++      font-size: .82rem;
++      font-weight: 550;
++      line-height: 1.2rem;
++    }
++
++    main {
++      width: 100%;
++      max-width: 1160px;
++      padding: 40px clamp(20px, 4vw, 56px);
++    }
++
++    main h2 {
++      margin: 0 0 24px;
++      font-size: 2rem;
++      font-weight: 650;
++      line-height: 2.5rem;
++    }
+ 
+-        const sourceLine = document.createElement("p");
+-        sourceLine.className = "contact-line";
+-        sourceLine.appendChild(document.createTextNode("→ "));
++    .grid {
++      display: grid;
++      grid-template-columns: repeat(2, minmax(0, 1fr));
++      gap: 16px;
++    }
+ 
+-        const sourceLink = document.createElement("a");
+-        sourceLink.href = project.url;
+-        sourceLink.target = "_blank";
+-        sourceLink.rel = "noopener";
+-        sourceLink.textContent = "source";
+-        sourceLine.appendChild(sourceLink);
+-        card.appendChild(sourceLine);
++    .tile {
++      display: flex;
++      min-width: 0;
++      flex-direction: column;
++      gap: 8px;
++      padding: 22px 24px;
++      border: 1px solid transparent;
++      border-radius: 28px;
++      background: var(--card);
++      color: inherit;
++      text-decoration: none;
++      transition: transform 430ms var(--spring), background 150ms ease;
++    }
++    .tile:hover {
++      transform: translateY(-4px);
++      background: var(--card-hi);
++    }
++    .tile h3 {
++      margin: 0;
++      font-size: 1.375rem;
++      font-weight: 650;
++      line-height: 1.75rem;
++      overflow-wrap: anywhere;
++    }
++    .tile p {
++      flex: 1;
++      margin: 0;
++      color: var(--muted);
++      font-size: .9375rem;
++      line-height: 1.375rem;
++    }
+ 
+-        container.appendChild(card);
++    /* Project language chips remain in their original style. */
++    .langs {
++      display: flex;
++      flex-wrap: wrap;
++      gap: 8px;
++      margin: 8px 0 0;
++      padding: 0;
++      list-style: none;
++    }
++    .langs li {
++      display: inline-flex;
++      align-items: center;
++      gap: 8px;
++      padding: 4px 12px 4px 10px;
++      border-radius: 9999px;
++      background: var(--bg);
++      font-size: .75rem;
++      font-weight: 550;
++      line-height: 1rem;
++    }
++    .dot {
++      width: 10px;
++      height: 10px;
++      flex: 0 0 10px;
++      border-radius: 50%;
++      background: var(--c);
++      box-shadow: 0 0 0 1px rgb(255 255 255 / 18%);
++    }
++
++    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
++
++    @media (max-width: 1000px) {
++      .grid { grid-template-columns: 1fr; }
++    }
++    @media (max-width: 760px) {
++      body { grid-template-columns: 1fr; }
++      aside {
++        position: static;
++        height: auto;
++        overflow: visible;
+       }
+-    } catch {
+-      // Keep the static project card as the fallback.
++      main { padding-top: 28px; }
++    }
++    @media (prefers-reduced-motion: reduce) {
++      .tile, .contacts a { transition: none; }
++      .tile:hover { transform: none; }
+     }
+-  })();
+-</script>
++  </style>
++</head>
++<body>
++  <aside>
++    <section class="profile" aria-labelledby="profile-name">
++      <div class="avatar" aria-hidden="true">B</div>
++      <h1 id="profile-name">Benji</h1>
++      <p class="school">Informatics student at HTBLA Grieskirchen, Austria</p>
++
++      <section class="about" aria-labelledby="about-heading">
++        <h2 id="about-heading">About</h2>
++        <p> I enjoy coding stuff and uhh I use arch btw</p>
++      </section>
+ 
++      <ul class="contacts" aria-label="Contact links">
++        <li><a href="https://github.com/Benji7z" target="_blank" rel="noopener noreferrer"><span>GitHub</span><span>Benji7z</span></a></li>
++        <li><a href="https://discord.com/users/972496435570425897" target="_blank" rel="noopener noreferrer"><span>Discord</span><span>benji1278</span></a></li>
++        <li><div class="contact-static"><span>Email</span><span>coming soon</span></div></li>
++      </ul>
++
++      <h2 class="section-heading">Languages</h2>
++      <ul class="skills" aria-label="Programming languages">
++        <li>C</li>
++        <li>Python</li>
++        <li>Rust</li>
++        <li>JavaScript</li>
++        <li>HTML</li>
++        <li>CSS</li>
++        <li>Shell</li>
++      </ul>
++    </section>
++  </aside>
++
++  <main>
++    <h2>Projects</h2>
++    <div class="grid">
++      <a class="tile" href="https://github.com/Benji7z/meimeibot">
++        <h3>meimeibot</h3>
++        <p>A Discord bot built with Python.</p>
++        <ul class="langs">
++          <li><i class="dot" style="--c:#3572A5"></i>Python</li>
++        </ul>
++      </a>
++
++      <a class="tile" href="https://github.com/Benji7z/benji7z">
++        <h3>benji7z</h3>
++        <p>Personal website and project portfolio.</p>
++        <ul class="langs">
++          <li><i class="dot" style="--c:#e34c26"></i>HTML</li>
++          <li><i class="dot" style="--c:#f1e05a"></i>JavaScript</li>
++          <li><i class="dot" style="--c:#563d7c"></i>CSS</li>
++        </ul>
++      </a>
++
++      <a class="tile" href="https://github.com/Benji7z/Python-logging">
++        <h3>Python-logging</h3>
++        <p>A small Python project.</p>
++        <ul class="langs">
++          <li><i class="dot" style="--c:#3572A5"></i>Python</li>
++        </ul>
++      </a>
++
++
++
++    </div>
++  </main>
++
++  <script>
++    // Replaces the static fallback tiles with live data from /api/projects.
++    // If anything fails, the fallback tiles above simply stay.
++    (async () => {
++      const grid = document.querySelector(".grid");
++      try {
++        const res = await fetch("/api/projects", { headers: { Accept: "application/json" } });
++        if (!res.ok) return;
++        const projects = await res.json();
++        if (!Array.isArray(projects) || projects.length === 0) return;
++
++        const el = (tag, className, text) => {
++          const node = document.createElement(tag);
++          if (className) node.className = className;
++          if (text) node.textContent = text;
++          return node;
++        };
++
++        const tiles = [];
++        for (const p of projects) {
++          let url;
++          try { url = new URL(p.url); } catch { continue; }
++          if (url.origin !== "https://github.com") continue;
++
++          const tile = el("a", "tile");
++          tile.href = url.href;
++          tile.append(el("h3", "", p.name));
++          if (p.desc) tile.append(el("p", "", p.desc));
++
++          if (p.langs && p.langs.length) {
++            const list = el("ul", "langs");
++            for (const lang of p.langs) {
++              const item = el("li");
++              const dot = el("i", "dot");
++              if (/^#[0-9a-fA-F]{6}$/.test(lang.color)) dot.style.setProperty("--c", lang.color);
++              item.append(dot, lang.name);
++              list.append(item);
++            }
++            tile.append(list);
++          }
++          tiles.push(tile);
++        }
++        if (tiles.length) grid.replaceChildren(...tiles);
++      } catch { /* keep fallback tiles */ }
++    })();
++  </script>
+ </body>
+ </html>
