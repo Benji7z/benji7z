@@ -323,7 +323,7 @@
     (async () => {
       const grid = document.querySelector(".grid");
       try {
-        const res = await fetch("/api/projects", { headers: { Accept: "application/json" } });
+        const res = await fetch("/api/projects?v=2", { headers: { Accept: "application/json" } });
         if (!res.ok) return;
         const projects = await res.json();
         if (!Array.isArray(projects) || projects.length === 0) return;
